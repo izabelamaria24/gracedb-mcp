@@ -28,7 +28,7 @@ jobs:
           if found != {tag}:
               raise SystemExit(f"tag {tag} does not match versions {found}")
           EOF
-      - run: pip install -e ".[dev,strain]" build
+      - run: pip install -e ".[dev,strain,gcn]" build
       - run: pytest -q
       - run: python -m build
       - uses: actions/upload-artifact@v7
