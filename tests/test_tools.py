@@ -401,7 +401,7 @@ def _prompt_text(name, arguments):
 
 
 # Result fields the prompts mention; every other backticked snake_case name must be a tool.
-PROMPT_FIELDS = {"available_files", "gracedb_id", "p_astro"}
+PROMPT_FIELDS = {"available_files", "gracedb_id", "p_astro", "t_0", "error_deg", "trigger_time", "ra_dec_error"}
 
 
 PROMPT_CASES = [
@@ -414,6 +414,8 @@ PROMPT_CASES = [
     ("alert_vs_catalog", {"catalog": "GWTC-3-confident", "max_events": "5"}),
     ("alert_audit", {"start": "2019-04-01", "end": "2020-03-27"}),
     ("alert_audit", {"start": "2026-10-01", "category": "MDC"}),
+    ("trigger_followup", {}),
+    ("trigger_followup", {"source": "einstein_probe", "hours": "240"}),
 ]
 
 
@@ -421,7 +423,7 @@ def test_prompts_are_listed():
     import anyio
 
     names = {p.name for p in anyio.run(server.mcp.list_prompts)}
-    assert names == {"alert_briefing", "event_dossier", "alert_vs_catalog", "alert_audit"}
+    assert names == {"alert_briefing", "event_dossier", "alert_vs_catalog", "alert_audit", "trigger_followup"}
 
 
 @pytest.mark.parametrize(("name", "arguments"), PROMPT_CASES)
@@ -489,6 +491,19 @@ def test_alert_audit_window_and_reasons():
     assert "skip the retraction reasons" in simulated and "`search_gcn_circulars`" not in simulated
 
 
+def test_trigger_followup_passes_topics_window_and_position():
+    text = _prompt_text("trigger_followup", {"source": "icecube", "hours": "48"})
+    assert '"gcn.classic.voevent.ICECUBE_ASTROTRACK_GOLD"' in text and "hours=48" in text
+    assert "500 s" in text and "1.7 s" not in text
+    assert "--ra <RA> --dec <Dec> --sky-error <error radius>" in text
+    assert "5 s after" in _prompt_text("trigger_followup", {"source": "swift"})
+
+    from gracedb_mcp import prompts
+    from gracedb_mcp.tools import notices
+
+    assert prompts.MAX_NOTICE_HOURS == notices.MAX_HOURS
+
+
 @pytest.mark.parametrize(
     ("name", "arguments", "message"),
     [
@@ -503,6 +518,8 @@ def test_alert_audit_window_and_reasons():
         ),
         ("alert_audit", {"start": "last week"}, "ISO-8601"),
         ("alert_audit", {"start": "2023-05-24", "category": "Real"}, "category must be"),
+        ("trigger_followup", {"source": "chandra"}, "source must be"),
+        ("trigger_followup", {"hours": "2000"}, "hours must be"),
     ],
 )
 def test_prompts_reject_bad_arguments_clearly(name, arguments, message):

@@ -64,6 +64,7 @@ Ready-made workflows that chain the tools. Most clients show them as slash comma
 | `event_dossier` | `event` (`S190814bv` or `GW190814`), `audience` (`scientist`, `student`, `public`) | One event end to end: significance, review history, alert vs. final parameters, sky map, public data. |
 | `alert_vs_catalog` | `event`, or `catalog` + `max_events` (15) | How well the low-latency classification matched the final published masses. |
 | `alert_audit` | `start`, `end` (now), `category` | A period's alerts: how many, how many retracted, why (from the LVK retraction circulars) and how fast, plus the detectors and pipelines involved. |
+| `trigger_followup` | `source` (`fermi`, `swift`, `svom`, `icecube`, `einstein_probe`), `hours` (72) | New gamma-ray, neutrino or X-ray alerts from GCN Notices, each checked against GraceDB for a superevent in the coincidence window and its sky map, plus the targeted open-data search command with the trigger's time and position. Needs GCN credentials. |
 
 ## Skills
 

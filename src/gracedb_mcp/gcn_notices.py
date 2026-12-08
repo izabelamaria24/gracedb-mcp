@@ -2,15 +2,19 @@
 
 Needs free client credentials from https://gcn.nasa.gov/quickstart in GCN_CLIENT_ID and
 GCN_CLIENT_SECRET, and the optional ``gcn-kafka`` package (``pip install gracedb-mcp[gcn]``).
-Each call connects, reads the requested time span and disconnects; nothing runs in the background.
+The first call connects and later calls reuse the connection, because GCN rate-limits sign-ins.
+Between calls no topic is assigned, so nothing is read in the background.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 MAX_STRING = 2000  # longer strings (e.g. base64 sky maps in LVK alerts) are replaced by a note
@@ -48,12 +52,35 @@ def _consumer():
     )
 
 
+_lock = threading.Lock()
+_shared: Any = None
+
+
+@contextlib.contextmanager
+def _session() -> Iterator[Any]:
+    """The process's one consumer, used by one call at a time."""
+    global _shared
+    with _lock:
+        if _shared is None:
+            _shared = _consumer()
+        try:
+            yield _shared
+        except NoticeError:
+            raise
+        except Exception:
+            # The connection may be broken; reconnect on the next call.
+            with contextlib.suppress(Exception):
+                _shared.close()
+            _shared = None
+            raise
+        finally:
+            if _shared is not None:
+                _shared.unassign()
+
+
 def list_topics(timeout: float = 15.0) -> list[str]:
-    consumer = _consumer()
-    try:
+    with _session() as consumer:
         metadata = consumer.list_topics(timeout=timeout)
-    finally:
-        consumer.close()
     return sorted(t for t in metadata.topics if not t.startswith("__"))
 
 
@@ -64,8 +91,7 @@ def fetch(
     oldest first, and whether every partition was read to its end within ``timeout``."""
     from confluent_kafka import TopicPartition
 
-    consumer = _consumer()
-    try:
+    with _session() as consumer:
         metadata = consumer.list_topics(timeout=timeout)
         unknown = [t for t in topics if t not in metadata.topics]
         if unknown:
@@ -94,8 +120,6 @@ def fetch(
                 messages.append({"topic": msg.topic(), "time": msg.timestamp()[1] / 1000, "value": msg.value()})
                 if msg.offset() + 1 >= end[key]:
                     pending.discard(key)
-    finally:
-        consumer.close()
     messages.sort(key=lambda m: m["time"])
     return messages[-max_messages:], not pending
 

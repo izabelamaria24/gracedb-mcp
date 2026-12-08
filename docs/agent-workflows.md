@@ -19,6 +19,7 @@ knowing which tools to chain.
 | 3 | Alert vs. final result | Prompt | Done |
 | 4 | Open-data analysis starter | Skill | Done |
 | 5 | Alert audit | Prompt | Done |
+| 6 | GCN trigger follow-up | Prompt | Done |
 
 ### 1. Alert briefing (`alert_briefing`)
 
@@ -144,6 +145,24 @@ which detectors were involved.
 
   Each takes about 5 s.
 
+### 6. GCN trigger follow-up (`trigger_followup`)
+
+Take new gamma-ray, neutrino or X-ray triggers from GCN Notices and check each for a
+gravitational-wave counterpart.
+
+- Arguments: `source` (`fermi`, `swift`, `svom`, `icecube`, `einstein_probe`), `hours` (72).
+- Topics per source were checked against the live broker. VOEvent notices give time, RA,
+  Dec and error radius in `position`; Einstein Probe notices are JSON.
+- GraceDB: superevents created 1 hour either side, compared by `t_0` against a window that
+  depends on the trigger: -1 to +5 s for bursts, 500 s either side for neutrinos, none
+  standard for X-rays. Matches get labels (EM_COINC, RAVEN_ALERT, ADVNO) and
+  `analyze_skymap` at the trigger position and over its error circle.
+- Open data: notices are at most a month old and GWOSC releases strain about 18 months
+  later, so the prompt gives the `targeted_search.py` command with `--ra`, `--dec` and
+  `--sky-error` filled in for later.
+- GCN rate-limits sign-ins, so the server keeps one Kafka connection per process instead
+  of signing in on every call.
+
 ## Testing
 
 - Each prompt renders through a real MCP client (`prompts/list`, `prompts/get`).
@@ -163,11 +182,11 @@ plus a `tools/<source>.py`, which the current layout already supports.
 | B2 | Per-pipeline candidate events (G-ids) and GraceDB's `gwtc` endpoint | Both need an LVK login (HTTP 401 anonymously); only worth it for authenticated users | Blocked for public use |
 | C | Sky-map analysis | `analyze_skymap`: 50%/90% credible areas, distance, most probable position, probability at positions and inside telescope fields. Pure Python (works in the slim image); matches `ligo.skymap` exactly on real maps (`scripts/validate_skymap.py`) | Done |
 | D | GCN (NASA's General Coordinates Network) | `search_gcn_circulars` (by event: S-id, GW name mapped to its GraceDB id, GRB, IceCube; or Lucene query, dates, relevance sort, pages) and `get_gcn_circular`. Stdlib HTTP, cached. Dossier and briefing prompts use them | Done |
-| D2 | GCN Notices (machine-readable alerts over Kafka) | `list_gcn_notice_topics`, `get_gcn_notices`. No long-running consumer: each call connects, seeks to the start time with Kafka's offsets-for-times, reads to the current end and disconnects. Topics come from the broker, not a hard-coded list. JSON, classic text and VOEvent notices are decoded, and large fields such as base64 sky maps are dropped. Optional `gcn` extra (gcn-kafka), included in the full Docker image; credentials come from `GCN_CLIENT_ID` / `GCN_CLIENT_SECRET` | Done; checked live (279 topics, about a month of history kept) |
+| D2 | GCN Notices (machine-readable alerts over Kafka) | `list_gcn_notice_topics`, `get_gcn_notices`. No background reading: one connection is reused (GCN rate-limits sign-ins), and each call seeks to the start time with Kafka's offsets-for-times, reads to the current end and unassigns. Topics come from the broker, not a hard-coded list. JSON, classic text and VOEvent notices are decoded, and large fields such as base64 sky maps are dropped. Optional `gcn` extra (gcn-kafka), included in the full Docker image; credentials come from `GCN_CLIENT_ID` / `GCN_CLIENT_SECRET` | Done; checked live (279 topics, about a month of history kept) |
 
 Caveat: GCN has no documented JSON search API. Search uses the data route behind the archive's
 search page (`?_data=routes/circulars._archive._index`); single circulars use the documented
 `/circulars/<id>.json`. If GCN changes its site, search fails with a clear error and needs an
 update; the bulk archive (`/circulars/archive.json.tar.gz`, ~32 MB) is the documented fallback.
 
-Steps A-D2 and workflows 1-5 are done.
+Steps A-D2 and workflows 1-6 are done.

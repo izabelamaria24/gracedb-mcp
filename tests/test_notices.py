@@ -43,7 +43,7 @@ class FakeConsumer:
     """One partition per topic; messages are (unix time, bytes) pairs in offset order."""
 
     def __init__(self, log: dict[str, list[tuple[float, bytes]]]) -> None:
-        self.log, self.assigned, self.closed = log, [], False
+        self.log, self.assigned, self.closed, self.unassigned = log, [], False, 0
 
     def list_topics(self, timeout=None):
         topics = {t: SimpleNamespace(partitions={0: None}) for t in [*self.log, "__consumer_offsets"]}
@@ -60,6 +60,9 @@ class FakeConsumer:
 
     def assign(self, tps):
         self.assigned = [(tp.topic, tp.offset) for tp in tps]
+
+    def unassign(self):
+        self.assigned, self.unassigned = [], self.unassigned + 1
 
     def consume(self, num_messages=1, timeout=None):
         out = []
@@ -78,6 +81,11 @@ LVK = json.dumps({
 }).encode()
 ICECUBE_OLD = json.dumps({"type": "IceCube LVK Nu Track Search", "reference": {"gcn.notices.LVK.alert": "S261201x"}}).encode()
 ICECUBE_NEW = json.dumps({"type": "IceCube LVK Nu Track Search", "reference": {"gcn.notices.LVK.alert": "S261208a"}}).encode()
+
+
+@pytest.fixture(autouse=True)
+def fresh_connection(monkeypatch):
+    monkeypatch.setattr(gcn_notices, "_shared", None)
 
 
 @pytest.fixture
@@ -104,7 +112,7 @@ def test_list_topics_hides_internal_and_filters(kafka):
     assert [t["topic"] for t in result["topics"]] == ["gcn.notices.icecube.lvk_nu_track_search"]
     every = notices.list_gcn_notice_topics()
     assert "__consumer_offsets" not in {t["topic"] for t in every["topics"]}
-    assert kafka.closed
+    assert not kafka.closed
 
 
 def test_get_notices_reads_only_the_time_span_newest_first(kafka):
@@ -115,7 +123,7 @@ def test_get_notices_reads_only_the_time_span_newest_first(kafka):
     assert first["content"]["reference"]["gcn.notices.LVK.alert"] == "S261208a"
     assert second["content"]["superevent_id"] == "S261208a"
     assert second["content"]["event"]["skymap"] == "<50000 characters omitted>"
-    assert kafka.closed
+    assert kafka.unassigned == 1
 
 
 def test_get_notices_respects_max_results_and_longer_spans(kafka):
@@ -184,3 +192,30 @@ def test_slow_reads_are_flagged(monkeypatch):
     monkeypatch.setattr(gcn_notices, "_consumer", lambda: consumer)
     monkeypatch.setattr(gcn_notices.time, "monotonic", iter(range(0, 10_000, 100)).__next__)
     assert "incomplete" in notices.get_gcn_notices(["igwn.gwalert"])
+
+
+def test_one_connection_is_reused_and_replaced_after_a_failure(monkeypatch):
+    # GCN rate-limits sign-ins, and every new consumer signs in.
+    created = []
+
+    def connect():
+        created.append(FakeConsumer({"igwn.gwalert": [(NOW - 60, b"{}")]}))
+        return created[-1]
+
+    monkeypatch.setattr(gcn_notices, "_consumer", connect)
+    for _ in range(3):
+        assert notices.get_gcn_notices(["igwn.gwalert"])["count"] == 1
+    notices.list_gcn_notice_topics()
+    assert len(created) == 1 and not created[0].closed and created[0].unassigned == 4
+
+    assert "unknown" in notices.get_gcn_notices(["no.such.topic"])["error"]
+    assert len(created) == 1
+
+    def broken(timeout=None):
+        raise RuntimeError("Broker transport failure")
+
+    created[0].list_topics = broken
+    assert "transport" in notices.list_gcn_notice_topics()["error"]
+    assert created[0].closed
+    assert notices.list_gcn_notice_topics()["count"] == 1
+    assert len(created) == 2

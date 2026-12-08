@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from mcp.shared.exceptions import MCPError
@@ -29,6 +30,64 @@ _CATEGORIES = {
     ),
     "Test": "These are test events, not real detections; say so at the top.",
 }
+
+
+_GRB_WINDOW = (
+    "A short burst from a merger arrives seconds after it (GRB 170817A came 1.7 s after "
+    "GW170817); LVK's own coincidence search accepts a burst from 1 s before to 5 s after "
+    "the merger. Long bursts come from collapsing stars, so no merger is expected; say so."
+)
+# source: (topics, description, how to read the notices, coincidence window)
+_TRIGGERS = {
+    "fermi": (
+        [
+            "gcn.classic.voevent.FERMI_GBM_FLT_POS",
+            "gcn.classic.voevent.FERMI_GBM_GND_POS",
+            "gcn.classic.voevent.FERMI_GBM_FIN_POS",
+        ],
+        "Fermi GBM gamma-ray bursts",
+        (
+            "Each burst sends several notices as its position is refined (flight, ground, final); "
+            "group them by TrigID in `params` and use the latest. Long_short in `params` says "
+            "whether the burst is SHORT or LONG."
+        ),
+        _GRB_WINDOW,
+    ),
+    "swift": (
+        ["gcn.classic.voevent.SWIFT_BAT_GRB_POS_ACK"],
+        "Swift BAT gamma-ray bursts",
+        "Swift positions are good to a few arcminutes.",
+        _GRB_WINDOW,
+    ),
+    "svom": (
+        ["gcn.notices.svom.voevent.eclairs"],
+        "SVOM ECLAIRs gamma-ray bursts",
+        "Burst_Id in `params` names the burst.",
+        _GRB_WINDOW,
+    ),
+    "icecube": (
+        ["gcn.classic.voevent.ICECUBE_ASTROTRACK_GOLD", "gcn.classic.voevent.ICECUBE_ASTROTRACK_BRONZE"],
+        "IceCube high-energy neutrino tracks",
+        "Gold tracks are more likely astrophysical than bronze ones.",
+        (
+            "Searches for neutrinos from mergers usually allow 500 s either side. A binary merger "
+            "is not an expected source of high-energy neutrinos, so treat a match as a lead."
+        ),
+    ),
+    "einstein_probe": (
+        ["gcn.notices.einstein_probe.wxt.alert"],
+        "Einstein Probe WXT X-ray transients",
+        (
+            "These are JSON: the time is `trigger_time`, the position ra and dec, and the error "
+            "radius `ra_dec_error`, all in degrees."
+        ),
+        (
+            "X-ray transients have no standard window and may be seen well after the event; "
+            "report superevents in the hour before the trigger and treat a match as weak."
+        ),
+    ),
+}
+MAX_NOTICE_HOURS = 24 * 30
 
 
 def _argument_error(message: str) -> MCPError:
@@ -199,3 +258,59 @@ LOW_SIGNIF_PRELIM_SENT (low-significance alert, O4 onwards only) and ADVNO (retr
 The pipeline is the one that produced the preferred event, not every pipeline that found \
 the signal. If the period has no superevents, the detectors were probably between \
 observing runs; say so instead of reporting zeros as a finding."""
+
+
+@app.mcp.prompt(title="Gravitational-wave check of new GCN triggers")
+def trigger_followup(source: str = "fermi", hours: int = 72) -> str:
+    """Take new gamma-ray, neutrino or X-ray alerts from GCN Notices and check each for a
+    gravitational-wave counterpart: GraceDB in real time, public data when released.
+
+    ``source`` is one of fermi, swift, svom, icecube or einstein_probe. Needs GCN
+    credentials (GCN_CLIENT_ID, GCN_CLIENT_SECRET) and the gcn extra.
+    """
+    if source not in _TRIGGERS:
+        raise _argument_error(f"source must be one of {sorted(_TRIGGERS)}")
+    if not 0 < hours <= MAX_NOTICE_HOURS:
+        raise _argument_error(f"hours must be between 1 and {MAX_NOTICE_HOURS} (GCN keeps about a month)")
+    topics, description, reading, window = _TRIGGERS[source]
+    return f"""Check the {description} announced in the last {hours} hours for a \
+gravitational-wave counterpart.
+
+1. Call `get_gcn_notices` with topics={json.dumps(topics)}, hours={hours} and \
+max_results=20. If it returns an error about credentials or the gcn extra, pass on how to \
+fix it and stop. If an error names an unknown topic, find the current name with \
+`list_gcn_notice_topics`. If there are no notices, say so; GCN keeps about a month.
+2. List the triggers, one row each: id, time (UTC), RA, Dec and error radius in degrees. \
+VOEvent notices carry these in `position` (time, ra, dec, `error_deg`). {reading} Follow \
+up the 3 most recent triggers and say how many you skipped.
+3. For each trigger you follow up:
+   - `utc_to_gps` on the trigger time.
+   - `search_superevents` with start and end 1 hour either side of the trigger (UTC, \
+"YYYY-MM-DD HH:MM:SS") and category="Production". This filters on creation time, which is \
+seconds to minutes after the merger, so compare each superevent's `t_0` (GPS) with the \
+trigger's GPS time. {window}
+   - For each superevent inside the window: `get_event_labels` (EM_COINC or RAVEN_ALERT \
+mean LVK's own search flagged an external coincidence; ADVNO means it was retracted), then \
+`analyze_skymap` with positions=[{{"ra": ..., "dec": ..., "name": "<trigger id>"}}] for the \
+credible level at the trigger position and, if the error radius is 30 degrees or less, \
+fields=[{{"ra": ..., "dec": ..., "radius": <error radius>}}] for the GW probability inside \
+the trigger's error circle.
+   - No superevent in the window means no gravitational-wave candidate. It does not show \
+the detectors were observing.
+   - If the trigger has a name (e.g. GRB 261208A or IceCube-261123A), \
+`search_gcn_circulars` with it finds follow-up reports; read the key ones with \
+`get_gcn_circular`.
+4. Open data: `list_observing_runs` with gps=<trigger GPS>. GWOSC releases strain in blocks \
+about 18 months after it is taken, so for these recent triggers expect it is not public \
+yet. Then say the open-data targeted search cannot run yet and give the command for later, \
+from the gw-open-data-analysis skill:
+   `python scripts/targeted_search.py --gps <GPS> --fetch H1 L1 --label "<trigger id>" \
+--out <trigger id>_search --ra <RA> --dec <Dec> --sky-error <error radius>`
+   If a released run does cover the time, `check_data_availability` and follow that \
+skill's targeted-search steps instead.
+
+Report a table (trigger, time, position and error, nearest superevent and offset in \
+seconds, inside the window or not), then a short paragraph per trigger you followed up: \
+whether a merger is a plausible source for this kind of trigger, the GraceDB result with \
+labels and sky-map overlap, and the open-data status with the command. Never call a time \
+coincidence a detection; say what would confirm it."""

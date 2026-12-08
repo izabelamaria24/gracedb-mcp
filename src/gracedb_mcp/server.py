@@ -10,7 +10,7 @@ Modules
 - ``tools.skymaps``  Sky-map analysis: credible areas, distance, positions and fields.
 - ``tools.gcn``      NASA GCN Circulars: follow-up reports and other transient alerts.
 - ``resources``      Downloaded files exposed as ``gracedb://files/<event>/<file>``.
-- ``prompts``        Workflows: alert briefing, event dossier, alert vs. catalogue.
+- ``prompts``        Workflows: alert briefing, event dossier, alert vs. catalogue, alert audit, GCN trigger follow-up.
 
 Note on strain data: GraceDB does **not** host raw strain. Public strain lives at
 GWOSC and is only available for released observing runs.
