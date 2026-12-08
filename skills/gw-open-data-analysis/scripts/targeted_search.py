@@ -33,7 +33,9 @@ from scipy.ndimage import maximum_filter1d
 BANK_DENSITY = 1.5
 EXCLUDE = 1.0  # s kept out of the background around the on-source window
 BIN = COINCIDENCE / 3  # s; the ranking statistic keeps each detector's loudest SNR per bin
-NEIGHBOURS = 3  # bins either side that count as coincident
+SKY_BIN = 0.002  # s; finer bins when a sky position narrows the coincidence window
+SLACK = 0.002  # s of timing uncertainty added to sky-position delay windows
+LAL_DETECTORS = {"H1": "LHO_4K_DETECTOR", "L1": "LLO_4K_DETECTOR", "V1": "VIRGO_DETECTOR", "K1": "KAGRA_DETECTOR"}
 
 
 def duration_from(mc: float, f_low: float) -> float:
@@ -51,12 +53,37 @@ def bank(m1_min: float, m1_max: float, m2: float, f_low: float) -> list[float]:
     return masses
 
 
-def network_snr(snrs: list[np.ndarray], fs: float) -> np.ndarray:
-    """First detector's SNR combined with each other detector's loudest SNR within COINCIDENCE."""
-    size = 2 * int(COINCIDENCE * fs) + 1
+def delay_windows(
+    ifos: list[str], gps: float, ra: float, dec: float, error: float
+) -> list[tuple[float, float]]:
+    """(centre, half-width) in s of each later detector's arrival delay after the first,
+    over the error circle of radius ``error`` degrees around (``ra``, ``dec``)."""
+    import lal
+
+    loc = {ifo: lal.CachedDetectors[getattr(lal, LAL_DETECTORS[ifo])].location for ifo in ifos}
+    ra0, dec0, r_max = np.radians([ra, dec, min(error, 180.0)])
+    r, bearing = np.meshgrid(np.linspace(0, r_max, 7), np.linspace(0, 2 * np.pi, 36, endpoint=False))
+    decs = np.arcsin(np.sin(dec0) * np.cos(r) + np.cos(dec0) * np.sin(r) * np.cos(bearing))
+    ras = ra0 + np.arctan2(np.sin(bearing) * np.sin(r) * np.cos(dec0), np.cos(r) - np.sin(dec0) * np.sin(decs))
+    t = lal.LIGOTimeGPS(gps)
+    windows = []
+    for ifo in ifos[1:]:
+        d = [lal.ArrivalTimeDiff(loc[ifo], loc[ifos[0]], a, b, t) for a, b in zip(ras.ravel(), decs.ravel())]
+        windows.append(((max(d) + min(d)) / 2, (max(d) - min(d)) / 2 + SLACK))
+    return windows
+
+
+def align(snr: np.ndarray, shift: float, half: float, fs: float) -> np.ndarray:
+    """Another detector's SNR moved onto the first detector's clock, keeping the loudest
+    value within the delay window."""
+    return maximum_filter1d(np.roll(snr, -round(shift * fs)), size=2 * int(np.ceil(half * fs)) + 1, mode="wrap")
+
+
+def network_snr(snrs: list[np.ndarray], fs: float, windows: list[tuple[float, float]]) -> np.ndarray:
+    """First detector's SNR combined with each other detector's loudest SNR in its delay window."""
     total = snrs[0] ** 2
-    for other in snrs[1:]:
-        total = total + maximum_filter1d(other, size=size) ** 2
+    for other, (shift, half) in zip(snrs[1:], windows):
+        total = total + align(other, shift, half, fs) ** 2
     return np.sqrt(total)
 
 
@@ -72,28 +99,37 @@ class Background:
     The on-source window (plus EXCLUDE) is removed from every detector first.
     """
 
-    def __init__(self, t: np.ndarray, fs: float, on: tuple[float, float], n_ifos: int, slides: int) -> None:
-        self.size = max(1, round(BIN * fs))
+    def __init__(
+        self, t: np.ndarray, fs: float, on: tuple[float, float], windows: list[tuple[float, float]],
+        slides: int, bin_s: float = BIN,
+    ) -> None:
+        n_ifos = len(windows) + 1
+        self.size = max(1, round(bin_s * fs))
+        bin_s = self.size / fs
         self.n_bins = t.size // self.size
         tb = t[: self.n_bins * self.size : self.size]
-        self.window = round((on[1] - on[0]) / BIN)
+        self.window = round((on[1] - on[0]) / bin_s)
         self.on_start = int(np.searchsorted(tb, on[0]))
         # Window grid aligned so that the on-source window is one of its windows.
         self.starts = np.arange(self.on_start % self.window, self.n_bins - self.window + 1, self.window)
         max_slides = (len(self.starts) - 1) // max(1, n_ifos - 1) if n_ifos > 1 else 0
         self.shifts = np.arange(min(slides, max_slides) + 1) * self.window
-        self.keep = ~((tb + BIN > on[0] - EXCLUDE) & (tb < on[1] + EXCLUDE))
+        self.keep = ~((tb + bin_s > on[0] - EXCLUDE) & (tb < on[1] + EXCLUDE))
+        # Each later detector: sample shift onto the first detector's clock, and neighbouring bins.
+        self.align = [(round(shift * fs), int(np.ceil(half / bin_s))) for shift, half in windows]
         self.on_source = 0.0
-        self.slid = np.zeros((len(self.shifts), self.n_bins))
+        self.slid = np.zeros((len(self.shifts), self.n_bins), dtype=np.float32)
 
     def add(self, snrs: list[np.ndarray]) -> None:
-        b = [binned(s, self.size, self.n_bins) for s in snrs]
-        b = [b[0]] + [maximum_filter1d(x, size=2 * NEIGHBOURS + 1, mode="wrap") for x in b[1:]]
+        b = [binned(snrs[0], self.size, self.n_bins).astype(np.float32)]
+        for snr, (shift, neighbours) in zip(snrs[1:], self.align):
+            x = binned(np.roll(snr, -shift), self.size, self.n_bins).astype(np.float32)
+            b.append(maximum_filter1d(x, size=2 * neighbours + 1, mode="wrap"))
         zero_lag = np.sqrt(sum(x**2 for x in b))
         on = slice(self.on_start, self.on_start + self.window)
         self.on_source = max(self.on_source, float(zero_lag[on].max()))
 
-        masked = [np.where(self.keep, x, np.nan) for x in b]
+        masked = [np.where(self.keep, x, np.float32(np.nan)) for x in b]
         power = np.broadcast_to(masked[0] ** 2, self.slid.shape).copy()
         for j, x in enumerate(masked[1:], start=1):
             power += np.stack([np.roll(x, j * s) for s in self.shifts]) ** 2
@@ -121,12 +157,18 @@ def main() -> int:
     p.add_argument("--sample-rate", type=int, default=2048)
     p.add_argument("--slides", type=int, default=50,
                    help="time slides for the background (each adds about as many windows as the data holds)")
+    p.add_argument("--ra", type=float, help="trigger right ascension in degrees (narrows the coincidence window)")
+    p.add_argument("--dec", type=float, help="trigger declination in degrees")
+    p.add_argument("--sky-error", type=float, default=0.0,
+                   help="radius of the trigger's position error in degrees (e.g. Fermi GBM's 90%% radius)")
     p.add_argument("--gate", nargs="+", default=[], metavar="IFO:OFFSET",
                    help="zero 0.5 s of a detector's data around a glitch, e.g. L1:-3.06 (s from --gps)")
     p.add_argument("--label", default="trigger", help="name used in titles")
     p.add_argument("--out", default="targeted_search", help="output folder for the plot")
     args = p.parse_args()
     args.files = []
+    if (args.ra is None) != (args.dec is None):
+        p.error("give both --ra and --dec")
 
     gates: dict[str, list[float]] = {}
     for spec in args.gate:
@@ -154,23 +196,29 @@ def main() -> int:
     t = first.t
     best = np.zeros_like(t)
     best_template = np.zeros(t.size, dtype=int)
-    background = Background(t, args.sample_rate, tuple(args.window), len(ifos), args.slides)
+    sky = args.ra is not None and len(ifos) > 1
+    if sky:
+        windows = delay_windows(ifos, args.gps, args.ra, args.dec, args.sky_error)
+    else:
+        windows = [(0.0, COINCIDENCE)] * (len(ifos) - 1)
+    background = Background(t, args.sample_rate, tuple(args.window), windows, args.slides,
+                            SKY_BIN if sky else BIN)
     for i, m1 in enumerate(masses):
         h_f = template(m1, args.m2, args.fmin, first.df, len(first.S))
         snrs = [detectors[ifo].filter(h_f) for ifo in ifos]
         background.add(snrs)
-        stat = network_snr(snrs, args.sample_rate)
+        stat = network_snr(snrs, args.sample_rate, windows)
         louder = stat > best
         best[louder], best_template[louder] = stat[louder], i
 
     on_mask = (t >= args.window[0]) & (t <= args.window[1])
     k_on = int(np.flatnonzero(on_mask)[np.argmax(best[on_mask])])
     m1_on = masses[best_template[k_on]]
-    per_ifo = {}
-    for j, ifo in enumerate(ifos):
+    per_ifo = {ifos[0]: round(float(detectors[ifos[0]].snr(m1_on, args.m2)[k_on]), 2)}
+    for ifo, (shift, half) in zip(ifos[1:], windows):
         snr = detectors[ifo].snr(m1_on, args.m2)
-        half = 0 if j == 0 else int(COINCIDENCE * args.sample_rate)
-        per_ifo[ifo] = round(float(snr[max(0, k_on - half): k_on + half + 1].max()), 2)
+        lo, hi = k_on + round((shift - half) * args.sample_rate), k_on + round((shift + half) * args.sample_rate)
+        per_ifo[ifo] = round(float(snr[max(0, lo): hi + 1].max()), 2)
     on_snr = background.on_source
     off_arr, slide_of = background.windows()
     louder_off = int((off_arr >= on_snr).sum())
@@ -186,6 +234,14 @@ def main() -> int:
             "m2": args.m2,
             "f_low_hz": args.fmin,
             "approximant": "IMRPhenomD, no spins",
+        },
+        "coincidence": {
+            "mode": "sky position" if sky else "any sky position",
+            **({"ra_deg": args.ra, "dec_deg": args.dec, "error_deg": args.sky_error} if sky else {}),
+            "delay_windows_ms": {
+                f"{ifo}-{ifos[0]}": [round(1e3 * (s - h), 1), round(1e3 * (s + h), 1)]
+                for ifo, (s, h) in zip(ifos[1:], windows)
+            },
         },
         "on_source": {
             "window_s": args.window,

@@ -151,7 +151,9 @@ arrived 1.7 s after the GW170817 merger.
 
 1. **Find the trigger.** Call `search_gcn_circulars` with the name (e.g. `GRB 170817A`,
    `IceCube-200530A`). Read the discovery circular with `get_gcn_circular` and take the
-   trigger time. Fermi GBM circulars give it as "At HH:MM:SS.ss UT on ...". Note
+   trigger time. Fermi GBM circulars give it as "At HH:MM:SS.ss UT on ...". Also
+   take the sky position (RA, Dec in degrees) and its error radius, which narrow the
+   search in step 5. Note
    whether GBM calls the burst SHORT or LONG. Long bursts come from collapsing stars,
    so a merger is not expected. Neutrino alerts are not expected to come from mergers
    either. The search still works for both, but say this.
@@ -169,8 +171,25 @@ arrived 1.7 s after the GW170817 merger.
 
    ```bash
    python scripts/targeted_search.py --gps <trigger GPS> --fetch H1 L1 \
-       --label "<GRB name>" --out <name>_search [--gate IFO:OFFSET ...]
+       --label "<GRB name>" --out <name>_search [--gate IFO:OFFSET ...] \
+       [--ra <deg> --dec <deg> --sky-error <deg>]
    ```
+
+   **Always pass the sky position when the circular gives one.** It fixes when the
+   signal must reach each detector: about ±2 ms around the expected delay, instead
+   of any delay up to ±30 ms. Noise then has far fewer chances to line up across
+   detectors, so quiet signals are found more often. In injection tests at network
+   SNR about 7, detections at false-alarm probability 0.05 or below rose from 70%
+   to 80%. Pure noise stays calibrated.
+
+   For `--sky-error`, convert the circular's error to a generous radius:
+   - Fermi GBM: about 3 times the 1-sigma statistical error, since GBM also has
+     large systematic errors. GRB 170817A's 11.6-degree error means
+     `--sky-error 35`.
+   - Swift: 0, since its errors are arcminutes.
+
+   A position that is too precise could miss the signal, so err on the wide side.
+   The output's `coincidence` block shows the delay window used.
 
    It fetches 512 s of data and takes about 4–6 minutes. It searches about 1,000 templates: neutron star plus
    neutron star, with the heavier mass between 1.0 and 2.5 solar masses. Pass `--m1 1
@@ -197,6 +216,7 @@ arrived 1.7 s after the GW170817 merger.
    | Trigger | On-source | Off-source max | False-alarm probability |
    | --- | --- | --- | --- |
    | GRB 170817A (L1 gated) | 28.8 at -2.02 s; H1 18.2, L1 22.3 | 8.0 over 3,384 windows | 0.0003, the smallest possible with these windows |
+   | GRB 170817A, Fermi position (35-degree radius) | 28.8; delay window -11.7 to +1.1 ms | 8.1 over 3,273 windows; median 6.49, was 6.67 | 0.0003 |
    | GRB 200326A (long GRB) | 6.7 | 7.8 over 3,384 windows | 0.45, nothing found |
 
    **How to interpret the false-alarm probability:**
@@ -209,9 +229,11 @@ arrived 1.7 s after the GW170817 merger.
      so one in twenty looks that loud by chance.
    - "Nothing found" does not mean no merger happened. It means none was loud enough
      to see at this distance. Say that.
-   - This search is simpler than the LVK one: two detectors are added in quadrature
-     rather than combined coherently on the sky, there are no spins, and there is no
-     chi-squared test. Present it as an independent check, not a published result.
+   - This search is simpler than the LVK one: there are no spins and no chi-squared
+     glitch test. With two detectors and a sky position, the network SNR is exactly
+     the coherent SNR. With three or more detectors, a coherent search would also
+     check that the amplitudes are consistent across detectors; this one does not.
+     Present it as an independent check, not a published result.
 
 ## How to read the results
 

@@ -101,6 +101,18 @@ the data and shows the chirp in a Q-transform. Needs code execution, hence a ski
   - GRB 170817A: finds GW170817 at -2.02 s with network SNR 28.8, against a background
     maximum of 8.0 over 3,384 windows (false-alarm probability 0.0003);
   - GRB 200326A (long): SNR 6.7, false-alarm probability 0.45.
+- Sky position (`--ra --dec --sky-error`): uses lalsuite to compute the delay between
+  detectors over the trigger's error circle, then requires coincidence within that
+  range plus 2 ms (on 2 ms bins) instead of ±30 ms. For two detectors this equals the
+  coherent SNR.
+
+  Injections at network SNR about 7, 60 seeds:
+  - found at false-alarm probability 0.05 or below: 70% → 80%;
+  - found at 0.01 or below: 55% → 67%;
+  - pure noise stays calibrated.
+
+  GRB 170817A with the Fermi GBM position (35-degree radius): the delay window is
+  -11.7 to +1.1 ms and contains the true -3.3 ms, so the SNR is unchanged.
 
   Injection tests cover both cases.
 - Steps: `get_catalog_event`, then `check_data_availability`, `download_strain_data` and the

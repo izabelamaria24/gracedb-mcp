@@ -95,12 +95,13 @@ def test_gate_removes_a_glitch(monkeypatch, capsys, tmp_path):
 
 # A small neutron-star bank and a high start frequency keep the targeted search fast.
 BNS, BNS_F_LOW, SEARCH_SECONDS = (1.35, 1.4), 60.0, 128.0
+NGC_4993 = (197.45, -23.38)  # GW170817's host galaxy (RA, Dec in degrees)
 
 
-def _search(monkeypatch, capsys, tmp_path, data):
+def _search(monkeypatch, capsys, tmp_path, data, *extra):
     monkeypatch.setattr(ts, "load", lambda args: data)
     argv = ["targeted_search.py", "--gps", str(GPS), "--fetch", *data, "--m1", "1.3", "1.4",
-            "--fmin", str(BNS_F_LOW), "--out", str(tmp_path)]
+            "--fmin", str(BNS_F_LOW), "--out", str(tmp_path), *extra]
     monkeypatch.setattr(sys, "argv", argv)
     assert ts.main() == 0
     return json.loads(capsys.readouterr().out)
@@ -142,6 +143,36 @@ def test_time_slides_add_background_without_leaking_the_on_source(monkeypatch, c
     assert off["slides"] > 5
     assert off["windows"] > 5 * off["zero_lag_windows"]
     assert off["max"] < 9
+
+
+def test_sky_position_narrows_the_delay_window():
+    (_, half), = ts.delay_windows(["H1", "L1"], GPS, *NGC_4993, 0)
+    assert half == pytest.approx(ts.SLACK)
+    (_, wider), = ts.delay_windows(["H1", "L1"], GPS, *NGC_4993, 12)
+    (_, whole_sky), = ts.delay_windows(["H1", "L1"], GPS, *NGC_4993, 180)
+    assert half < wider < whole_sky
+    assert whole_sky == pytest.approx(0.010 + ts.SLACK, abs=0.0005)  # H1-L1 light travel time
+
+
+def test_sky_position_pairs_only_consistent_arrival_times(monkeypatch, capsys, tmp_path):
+    (centre, _), = ts.delay_windows(["H1", "L1"], GPS, *NGC_4993, 0)
+    sky = ("--ra", str(NGC_4993[0]), "--dec", str(NGC_4993[1]))
+
+    def network(l1_delay, *extra):
+        rng = np.random.default_rng(12)
+        data = {
+            "H1": _injection(12.0, -2.0, rng, BNS, BNS_F_LOW, SEARCH_SECONDS),
+            "L1": _injection(10.0, -2.0 + l1_delay, rng, BNS, BNS_F_LOW, SEARCH_SECONDS),
+        }
+        return _search(monkeypatch, capsys, tmp_path, data, *extra)
+
+    consistent = network(centre, *sky)
+    assert consistent["coincidence"]["mode"] == "sky position"
+    assert consistent["on_source"]["network_snr"] == pytest.approx(np.hypot(12, 10), abs=2.5)
+    # 15 ms away from the expected delay: a real signal from that position cannot do this.
+    inconsistent = network(centre + 0.015, *sky)
+    assert inconsistent["on_source"]["network_snr"] < consistent["on_source"]["network_snr"] - 3
+    assert network(centre + 0.015)["coincidence"]["mode"] == "any sky position"
 
 
 def test_bank_spacing_follows_signal_cycles():
