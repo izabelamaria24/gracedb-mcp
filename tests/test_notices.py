@@ -145,3 +145,42 @@ def test_parse_voevent_and_binary():
         "format": "voevent", "params": {"TrigID": "42", "RA": "10.5"},
     }
     assert gcn_notices.parse("gcn.classic.binary.FERMI_GBM_FLT_POS", b"\xff\x00\x81")["format"] == "binary"
+
+
+def test_voevent_is_detected_by_content_with_position():
+    # SVOM streams are named gcn.notices.svom.voevent.* and carry XML, with extra Param attributes.
+    xml = (
+        b'<?xml version="1.0"?>\n<voe:VOEvent><What>'
+        b'<Param name="Burst_Id" value="sb26112602" ucd="meta.id"/>'
+        b'<Param ucd="instr" value="ECLAIRs" name="Instrument"/></What>'
+        b"<WhereWhen><ISOTime>2026-11-26T19:03:20.546</ISOTime><C1>27.5179</C1><C2>9.6616</C2>"
+        b"<Error2Radius>0.1326</Error2Radius></WhereWhen></voe:VOEvent>"
+    )
+    parsed = gcn_notices.parse("gcn.notices.svom.voevent.eclairs", xml)
+    assert parsed["params"] == {"Burst_Id": "sb26112602", "Instrument": "ECLAIRs"}
+    assert parsed["position"] == {
+        "time": "2026-11-26T19:03:20.546", "ra": "27.5179", "dec": "9.6616", "error_deg": "0.1326",
+    }
+    assert notices._format("gcn.notices.svom.voevent.eclairs") == "voevent"
+
+
+def test_only_the_newest_messages_are_read(monkeypatch):
+    # LVK alerts embed ~1 MB sky maps; reading a whole busy span used to time out.
+    log = [(NOW - 3600 + i, json.dumps({"n": i}).encode()) for i in range(50)]
+    consumer = FakeConsumer({"igwn.gwalert": log})
+    monkeypatch.setattr(gcn_notices, "_consumer", lambda: consumer)
+    original = consumer.assign
+    starts = []
+    consumer.assign = lambda tps: (starts.extend(tp.offset for tp in tps), original(tps))
+    result = notices.get_gcn_notices(["igwn.gwalert"], hours=2, max_results=3)
+    assert starts == [47]
+    assert [n["content"]["n"] for n in result["notices"]] == [49, 48, 47]
+    assert "incomplete" not in result
+
+
+def test_slow_reads_are_flagged(monkeypatch):
+    consumer = FakeConsumer({"igwn.gwalert": [(NOW - 60, b"{}")]})
+    consumer.consume = lambda num_messages=1, timeout=None: []
+    monkeypatch.setattr(gcn_notices, "_consumer", lambda: consumer)
+    monkeypatch.setattr(gcn_notices.time, "monotonic", iter(range(0, 10_000, 100)).__next__)
+    assert "incomplete" in notices.get_gcn_notices(["igwn.gwalert"])

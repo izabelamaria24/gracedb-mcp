@@ -17,7 +17,7 @@ MAX_NOTICES = 100
 def _format(topic: str) -> str:
     if topic.startswith("gcn.classic.binary."):
         return "binary (not decoded)"
-    if topic.startswith("gcn.classic.voevent."):
+    if ".voevent." in topic:
         return "voevent"
     if topic.startswith("gcn.classic.text."):
         return "text"
@@ -51,10 +51,11 @@ def list_gcn_notice_topics(contains: str | None = None) -> dict[str, Any]:
 def get_gcn_notices(topics: list[str], hours: float = 24.0, max_results: int = 20) -> dict[str, Any]:
     """Recent GCN Notices on the given topics, newest first, decoded where possible.
 
-    Use ``list_gcn_notice_topics`` to find topic names. Kafka keeps only a limited
-    history, so a long ``hours`` returns what is still stored (see ``oldest_utc``).
+    Use ``list_gcn_notice_topics`` to find topic names. GCN keeps about the last
+    month of notices (25-31 days measured), so older ones are gone (see ``oldest_utc``).
     Large fields, such as the base64 sky maps inside LVK alerts, are replaced by a
-    note; use ``analyze_skymap`` on the GraceDB superevent instead.
+    note; use ``analyze_skymap`` on the GraceDB superevent instead. VOEvent notices
+    include a ``position`` (time, ra, dec, error_deg) usable for a targeted search.
 
     Args:
         topics: Topic names, e.g. ``["gcn.notices.icecube.lvk_nu_track_search"]``.
@@ -69,7 +70,7 @@ def get_gcn_notices(topics: list[str], hours: float = 24.0, max_results: int = 2
     max_results = max(1, min(max_results, MAX_NOTICES))
     since = time.time() - hours * 3600
     try:
-        messages = gcn_notices.fetch(topics, since, max_results)
+        messages, complete = gcn_notices.fetch(topics, since, max_results)
     except gcn_notices.NoticeError as exc:
         return {"error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - Kafka connection or auth problems
@@ -92,4 +93,6 @@ def get_gcn_notices(topics: list[str], hours: float = 24.0, max_results: int = 2
         result["oldest_utc"] = notices[-1]["received_utc"]
     else:
         result["note"] = "No notices on these topics in this time span."
+    if not complete:
+        result["incomplete"] = "GCN did not deliver every notice in time; newer ones may be missing."
     return result

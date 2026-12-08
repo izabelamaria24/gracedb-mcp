@@ -15,6 +15,9 @@ from typing import Any
 
 MAX_STRING = 2000  # longer strings (e.g. base64 sky maps in LVK alerts) are replaced by a note
 _TEXT_LINE = re.compile(r"^([A-Z][A-Z0-9_]*):\s*(.*)$")
+_PARAM = re.compile(r"<Param\b([^>]*)>")
+_ATTR = re.compile(r'(\w+)="([^"]*)"')
+_WHERE_WHEN = {"ISOTime": "time", "C1": "ra", "C2": "dec", "Error2Radius": "error_deg"}
 
 
 class NoticeError(RuntimeError):
@@ -54,8 +57,11 @@ def list_topics(timeout: float = 15.0) -> list[str]:
     return sorted(t for t in metadata.topics if not t.startswith("__"))
 
 
-def fetch(topics: list[str], since: float, max_messages: int, timeout: float = 30.0) -> list[dict[str, Any]]:
-    """Messages on ``topics`` published after unix time ``since``, oldest first."""
+def fetch(
+    topics: list[str], since: float, max_messages: int, timeout: float = 30.0
+) -> tuple[list[dict[str, Any]], bool]:
+    """The newest ``max_messages`` on ``topics`` published after unix time ``since``,
+    oldest first, and whether every partition was read to its end within ``timeout``."""
     from confluent_kafka import TopicPartition
 
     consumer = _consumer()
@@ -71,10 +77,12 @@ def fetch(topics: list[str], since: float, max_messages: int, timeout: float = 3
         start = [tp for tp in consumer.offsets_for_times(wanted, timeout=timeout) if tp.offset >= 0]
         # Stop at each partition's current end so the call returns instead of waiting for new alerts.
         end = {(tp.topic, tp.partition): consumer.get_watermark_offsets(tp, timeout=timeout)[1] for tp in start}
-        pending = {key for key, high in end.items() if high > 0}
-        start = [tp for tp in start if (tp.topic, tp.partition) in pending and tp.offset < end[(tp.topic, tp.partition)]]
+        for tp in start:
+            # Only the newest messages can be returned, so skip older ones (LVK alerts carry sky maps).
+            tp.offset = max(tp.offset, end[(tp.topic, tp.partition)] - max_messages)
+        start = [tp for tp in start if tp.offset < end[(tp.topic, tp.partition)]]
         if not start:
-            return []
+            return [], True
         consumer.assign(start)
         pending = {(tp.topic, tp.partition) for tp in start}
         messages, deadline = [], time.monotonic() + timeout
@@ -89,7 +97,7 @@ def fetch(topics: list[str], since: float, max_messages: int, timeout: float = 3
     finally:
         consumer.close()
     messages.sort(key=lambda m: m["time"])
-    return messages[-max_messages:]
+    return messages[-max_messages:], not pending
 
 
 def _shrink(value: Any) -> Any:
@@ -102,17 +110,33 @@ def _shrink(value: Any) -> Any:
     return value
 
 
+def _voevent(xml: str) -> dict[str, Any]:
+    params = {}
+    for tag in _PARAM.findall(xml):
+        attrs = dict(_ATTR.findall(tag))
+        if "name" in attrs and "value" in attrs:
+            params[attrs["name"]] = attrs["value"]
+    position = {}
+    for tag, key in _WHERE_WHEN.items():
+        match = re.search(rf"<{tag}>\s*([^<]+?)\s*</{tag}>", xml)
+        if match:
+            position[key] = match[1]
+    result: dict[str, Any] = {"format": "voevent", "params": params}
+    if position:
+        result["position"] = position
+    return result if params or position else {"format": "voevent", "xml": _shrink(xml)}
+
+
 def parse(topic: str, value: bytes | None) -> dict[str, Any]:
-    """Decode a notice: JSON topics as objects, classic text topics as key/value pairs."""
+    """Decode a notice: JSON, VOEvent XML (params plus time and sky position) or classic text."""
     if not value:
         return {"format": "empty"}
     try:
         text = value.decode("utf-8")
     except UnicodeDecodeError:
         return {"format": "binary", "note": f"{len(value)} bytes; use the JSON, text or VOEvent version of this topic"}
-    if topic.startswith("gcn.classic.voevent."):
-        params = dict(re.findall(r'<Param\s+name="([^"]+)"\s+value="([^"]*)"', text))
-        return {"format": "voevent", "params": params} if params else {"format": "voevent", "xml": _shrink(text)}
+    if text.lstrip().startswith("<"):
+        return _voevent(text)
     try:
         return {"format": "json", "content": _shrink(json.loads(text))}
     except json.JSONDecodeError:
