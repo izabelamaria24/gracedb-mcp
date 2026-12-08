@@ -20,7 +20,15 @@ from __future__ import annotations
 
 from . import prompts, resources  # noqa: F401 - importing registers the prompts
 from .app import mcp
-from .tools import alerts, catalog, gcn, observing, skymaps, strain  # noqa: F401 - registers tools
+from .tools import (  # noqa: F401 - registers tools
+    alerts,
+    catalog,
+    gcn,
+    notices,
+    observing,
+    skymaps,
+    strain,
+)
 
 
 def main() -> None:

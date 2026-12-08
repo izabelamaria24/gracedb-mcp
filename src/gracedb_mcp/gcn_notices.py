@@ -1,0 +1,125 @@
+"""GCN Notices: machine-readable alerts streamed over Kafka by NASA's General Coordinates Network.
+
+Needs free client credentials from https://gcn.nasa.gov/quickstart in GCN_CLIENT_ID and
+GCN_CLIENT_SECRET, and the optional ``gcn-kafka`` package (``pip install gracedb-mcp[gcn]``).
+Each call connects, reads the requested time span and disconnects; nothing runs in the background.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any
+
+MAX_STRING = 2000  # longer strings (e.g. base64 sky maps in LVK alerts) are replaced by a note
+_TEXT_LINE = re.compile(r"^([A-Z][A-Z0-9_]*):\s*(.*)$")
+
+
+class NoticeError(RuntimeError):
+    """A problem the user can fix: missing credentials, package or unknown topic."""
+
+
+def credentials() -> tuple[str, str] | None:
+    client_id, secret = os.environ.get("GCN_CLIENT_ID"), os.environ.get("GCN_CLIENT_SECRET")
+    return (client_id, secret) if client_id and secret else None
+
+
+def _consumer():
+    creds = credentials()
+    if creds is None:
+        raise NoticeError(
+            "GCN Notices need free client credentials: create them at https://gcn.nasa.gov/quickstart "
+            "and set GCN_CLIENT_ID and GCN_CLIENT_SECRET in the server's environment."
+        )
+    try:
+        from gcn_kafka import Consumer
+    except ImportError:
+        raise NoticeError("GCN Notices need gcn-kafka: pip install 'gracedb-mcp[gcn]'") from None
+    return Consumer(
+        config={"enable.auto.commit": False, "auto.offset.reset": "latest"},
+        client_id=creds[0],
+        client_secret=creds[1],
+        domain=os.environ.get("GCN_DOMAIN", "gcn.nasa.gov"),
+    )
+
+
+def list_topics(timeout: float = 15.0) -> list[str]:
+    consumer = _consumer()
+    try:
+        metadata = consumer.list_topics(timeout=timeout)
+    finally:
+        consumer.close()
+    return sorted(t for t in metadata.topics if not t.startswith("__"))
+
+
+def fetch(topics: list[str], since: float, max_messages: int, timeout: float = 30.0) -> list[dict[str, Any]]:
+    """Messages on ``topics`` published after unix time ``since``, oldest first."""
+    from confluent_kafka import TopicPartition
+
+    consumer = _consumer()
+    try:
+        metadata = consumer.list_topics(timeout=timeout)
+        unknown = [t for t in topics if t not in metadata.topics]
+        if unknown:
+            raise NoticeError(f"unknown or unauthorised topics: {unknown}; see list_gcn_notice_topics")
+        wanted = [
+            TopicPartition(topic, p, int(since * 1000))
+            for topic in topics for p in metadata.topics[topic].partitions
+        ]
+        start = [tp for tp in consumer.offsets_for_times(wanted, timeout=timeout) if tp.offset >= 0]
+        # Stop at each partition's current end so the call returns instead of waiting for new alerts.
+        end = {(tp.topic, tp.partition): consumer.get_watermark_offsets(tp, timeout=timeout)[1] for tp in start}
+        pending = {key for key, high in end.items() if high > 0}
+        start = [tp for tp in start if (tp.topic, tp.partition) in pending and tp.offset < end[(tp.topic, tp.partition)]]
+        if not start:
+            return []
+        consumer.assign(start)
+        pending = {(tp.topic, tp.partition) for tp in start}
+        messages, deadline = [], time.monotonic() + timeout
+        while pending and time.monotonic() < deadline:
+            for msg in consumer.consume(num_messages=100, timeout=1.0):
+                if msg.error():
+                    continue
+                key = (msg.topic(), msg.partition())
+                messages.append({"topic": msg.topic(), "time": msg.timestamp()[1] / 1000, "value": msg.value()})
+                if msg.offset() + 1 >= end[key]:
+                    pending.discard(key)
+    finally:
+        consumer.close()
+    messages.sort(key=lambda m: m["time"])
+    return messages[-max_messages:]
+
+
+def _shrink(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _shrink(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_shrink(v) for v in value]
+    if isinstance(value, str) and len(value) > MAX_STRING:
+        return f"<{len(value)} characters omitted>"
+    return value
+
+
+def parse(topic: str, value: bytes | None) -> dict[str, Any]:
+    """Decode a notice: JSON topics as objects, classic text topics as key/value pairs."""
+    if not value:
+        return {"format": "empty"}
+    try:
+        text = value.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"format": "binary", "note": f"{len(value)} bytes; use the JSON, text or VOEvent version of this topic"}
+    if topic.startswith("gcn.classic.voevent."):
+        params = dict(re.findall(r'<Param\s+name="([^"]+)"\s+value="([^"]*)"', text))
+        return {"format": "voevent", "params": params} if params else {"format": "voevent", "xml": _shrink(text)}
+    try:
+        return {"format": "json", "content": _shrink(json.loads(text))}
+    except json.JSONDecodeError:
+        pass
+    fields = {}
+    for line in text.splitlines():
+        match = _TEXT_LINE.match(line.strip())
+        if match:
+            fields[match[1]] = match[2].strip()
+    return {"format": "text", "fields": fields} if fields else {"format": "text", "text": _shrink(text)}

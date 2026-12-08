@@ -163,11 +163,11 @@ plus a `tools/<source>.py`, which the current layout already supports.
 | B2 | Per-pipeline candidate events (G-ids) and GraceDB's `gwtc` endpoint | Both need an LVK login (HTTP 401 anonymously); only worth it for authenticated users | Blocked for public use |
 | C | Sky-map analysis | `analyze_skymap`: 50%/90% credible areas, distance, most probable position, probability at positions and inside telescope fields. Pure Python (works in the slim image); matches `ligo.skymap` exactly on real maps (`scripts/validate_skymap.py`) | Done |
 | D | GCN (NASA's General Coordinates Network) | `search_gcn_circulars` (by event: S-id, GW name mapped to its GraceDB id, GRB, IceCube; or Lucene query, dates, relevance sort, pages) and `get_gcn_circular`. Stdlib HTTP, cached. Dossier and briefing prompts use them | Done |
-| D2 | GCN Notices (machine-readable alerts over Kafka) | Real-time IceCube, Fermi, Swift, LVK notices; needs GCN client credentials and a long-running consumer | Not started |
+| D2 | GCN Notices (machine-readable alerts over Kafka) | `list_gcn_notice_topics`, `get_gcn_notices`. No long-running consumer: each call connects, seeks to the start time with Kafka's offsets-for-times, reads to the current end and disconnects. Topics come from the broker, not a hard-coded list. JSON, classic text and VOEvent notices are decoded, and large fields such as base64 sky maps are dropped. Optional `gcn` extra (gcn-kafka), included in the full Docker image; credentials come from `GCN_CLIENT_ID` / `GCN_CLIENT_SECRET` | Built and tested with a fake broker; live check pending credentials |
 
 Caveat: GCN has no documented JSON search API. Search uses the data route behind the archive's
 search page (`?_data=routes/circulars._archive._index`); single circulars use the documented
 `/circulars/<id>.json`. If GCN changes its site, search fails with a clear error and needs an
 update; the bulk archive (`/circulars/archive.json.tar.gz`, ~32 MB) is the documented fallback.
 
-Steps A-D and workflows 1-5 are done. Remaining: D2.
+Steps A-D2 and workflows 1-5 are done. D2 still needs a live check with real GCN credentials.

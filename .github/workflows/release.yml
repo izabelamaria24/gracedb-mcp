@@ -59,7 +59,7 @@ jobs:
       matrix:
         include:
           - variant: full
-            extras: strain
+            extras: strain,gcn
             suffix: ""
           - variant: slim
             extras: ""

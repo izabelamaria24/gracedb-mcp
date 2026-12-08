@@ -36,6 +36,8 @@ pipeline (e.g. isolating astrophysical "chirps" from instrumental glitches).
 | `analyze_skymap` | 50%/90% credible areas, distance and peak position from a sky map; probability that given positions (galaxies, transients) or telescope fields contain the source. |
 | `search_gcn_circulars` | NASA GCN Circulars: what telescopes, satellites and neutrino detectors reported about an event (GW, GRB, IceCube...), or any Lucene query with date filters. |
 | `get_gcn_circular` | Full text of one GCN Circular, with links to cite it via ADS. |
+| `list_gcn_notice_topics` | Real-time GCN Notice streams your credentials can read (LVK, IceCube, Swift, Fermi, Einstein Probe, ...). Needs the `gcn` extra and free GCN credentials. |
+| `get_gcn_notices` | Machine-readable notices from the last hours on chosen streams, decoded: what arrived seconds after a detection, before any circular. |
 
 ## Resources
 
@@ -100,8 +102,10 @@ GWOSC (and cleanly reports when data isn't public).
 Run straight from PyPI with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx --from "gracedb-mcp[strain]" gracedb-mcp
+uvx --from "gracedb-mcp[strain,gcn]" gracedb-mcp
 ```
+
+The extras are optional: `strain` adds gwpy for strain download, `gcn` adds real-time GCN Notices.
 
 Or from source:
 
@@ -109,7 +113,7 @@ Or from source:
 git clone https://github.com/izabelamaria24/gracedb-mcp.git
 cd gracedb-mcp
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[strain]"     # omit [strain] if you don't need strain download
+pip install -e ".[strain,gcn]"   # both extras are optional
 ```
 
 ## Configuration
@@ -126,6 +130,7 @@ cp .env.example .env
 | `GRACEDB_FORCE_NOAUTH` | `true` for anonymous public access. |
 | `GRACEDB_PROXY` / `GRACEDB_CERT` + `GRACEDB_KEY` | LVK member authentication (X.509). |
 | `GRACEDB_MCP_DATA_DIR` | Where downloaded files are written (default `~/.cache/gracedb-mcp`; `/data` in Docker). |
+| `GCN_CLIENT_ID` / `GCN_CLIENT_SECRET` | Optional, for GCN Notices. Free from [gcn.nasa.gov/quickstart](https://gcn.nasa.gov/quickstart); keep the secret out of version control (`.env` is git-ignored). |
 
 ## Run locally
 

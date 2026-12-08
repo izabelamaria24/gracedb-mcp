@@ -35,6 +35,18 @@
           "description": "Directory for downloaded files.",
           "default": "~/.cache/gracedb-mcp",
           "isRequired": false
+        },
+        {
+          "name": "GCN_CLIENT_ID",
+          "description": "Optional: GCN client ID (free, gcn.nasa.gov/quickstart) for real-time GCN Notices; needs the gcn extra.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GCN_CLIENT_SECRET",
+          "description": "Optional: GCN client secret for real-time GCN Notices.",
+          "isRequired": false,
+          "isSecret": true
         }
       ]
     },
@@ -57,6 +69,18 @@
           "description": "GraceDB API base URL (production or playground).",
           "default": "https://gracedb.ligo.org/api/",
           "isRequired": false
+        },
+        {
+          "name": "GCN_CLIENT_ID",
+          "description": "Optional: GCN client ID (free, gcn.nasa.gov/quickstart) for real-time GCN Notices.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GCN_CLIENT_SECRET",
+          "description": "Optional: GCN client secret for real-time GCN Notices.",
+          "isRequired": false,
+          "isSecret": true
         }
       ]
     }

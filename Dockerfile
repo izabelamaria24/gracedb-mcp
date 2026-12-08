@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
-# EXTRAS=strain (default) includes gwpy for strain download; EXTRAS="" builds the slim image.
-ARG EXTRAS=strain
+# EXTRAS=strain,gcn (default) adds gwpy for strain download and gcn-kafka for GCN Notices;
+# EXTRAS="" builds the slim image.
+ARG EXTRAS=strain,gcn
 
 FROM python:3.11-slim AS build
 ARG EXTRAS
