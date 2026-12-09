@@ -41,19 +41,60 @@ def _consumer():
             "and set GCN_CLIENT_ID and GCN_CLIENT_SECRET in the server's environment."
         )
     try:
+        from confluent_kafka import KafkaError
         from gcn_kafka import Consumer
     except ImportError:
         raise NoticeError("GCN Notices need gcn-kafka: pip install 'gracedb-mcp[gcn]'") from None
+
+    def on_error(error) -> None:
+        if error.code() == KafkaError._AUTHENTICATION:
+            _sign_in_errors.append(error.str())
+
     return Consumer(
-        config={"enable.auto.commit": False, "auto.offset.reset": "latest"},
+        config={"enable.auto.commit": False, "auto.offset.reset": "latest", "error_cb": on_error},
         client_id=creds[0],
         client_secret=creds[1],
         domain=os.environ.get("GCN_DOMAIN", "gcn.nasa.gov"),
     )
 
 
+CONNECT_TIMEOUT = 15.0
 _lock = threading.Lock()
 _shared: Any = None
+_sign_in_errors: list[str] = []
+
+
+def _sign_in_error(consumer) -> NoticeError | None:
+    # Kafka passes sign-in failures to error_cb only when the consumer is polled.
+    with contextlib.suppress(Exception):
+        consumer.poll(0)
+    if not _sign_in_errors:
+        return None
+    reason = _sign_in_errors[-1]
+    _sign_in_errors.clear()
+    return NoticeError(
+        f"GCN sign-in failed: {reason}. Check GCN_CLIENT_ID and GCN_CLIENT_SECRET; "
+        "if GCN reports a rate limit, wait a few minutes before trying again."
+    )
+
+
+def _connect() -> Any:
+    _sign_in_errors.clear()
+    consumer = _consumer()
+    deadline = time.monotonic() + CONNECT_TIMEOUT
+    while True:
+        try:
+            consumer.list_topics(timeout=1.0)
+            return consumer
+        except Exception:
+            error = _sign_in_error(consumer)
+            if error is None and time.monotonic() < deadline:
+                continue
+            with contextlib.suppress(Exception):
+                consumer.close()
+            if error is not None:
+                raise error from None
+            raise
 
 
 @contextlib.contextmanager
@@ -62,16 +103,19 @@ def _session() -> Iterator[Any]:
     global _shared
     with _lock:
         if _shared is None:
-            _shared = _consumer()
+            _shared = _connect()
         try:
             yield _shared
         except NoticeError:
             raise
         except Exception:
-            # The connection may be broken; reconnect on the next call.
+            # The connection may be broken (e.g. a refused token refresh); reconnect next call.
+            error = _sign_in_error(_shared)
             with contextlib.suppress(Exception):
                 _shared.close()
             _shared = None
+            if error is not None:
+                raise error from None
             raise
         finally:
             if _shared is not None:

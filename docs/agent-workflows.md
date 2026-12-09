@@ -161,7 +161,13 @@ gravitational-wave counterpart.
   later, so the prompt gives the `targeted_search.py` command with `--ra`, `--dec` and
   `--sky-error` filled in for later.
 - GCN rate-limits sign-ins, so the server keeps one Kafka connection per process instead
-  of signing in on every call.
+  of signing in on every call. A refused sign-in (wrong secret, rate limit) fails in about
+  1 s with GCN's reason, instead of a "Broker transport failure" after 30 s.
+- Checked with a real agent (Copilot CLI, headless, only this server's tools) on the Fermi
+  stream: it grouped 8 notices into 6 bursts by TrigID, used the final position, searched
+  GraceDB around the 3 newest, found GRB 261208A's circular (likely SHORT, as the notice
+  said), reported no candidate without claiming the detectors were off, and gave the
+  targeted-search command for each.
 
 ## Testing
 

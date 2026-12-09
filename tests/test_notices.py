@@ -219,3 +219,36 @@ def test_one_connection_is_reused_and_replaced_after_a_failure(monkeypatch):
     assert created[0].closed
     assert notices.list_gcn_notice_topics()["count"] == 1
     assert len(created) == 2
+
+
+class RefusedConsumer(FakeConsumer):
+    """GCN refuses the token: metadata requests fail and the reason arrives on poll."""
+
+    def __init__(self, reason: str | None) -> None:
+        super().__init__({})
+        self.reason, self.attempts = reason, 0
+
+    def list_topics(self, timeout=None):
+        self.attempts += 1
+        raise RuntimeError('KafkaError{code=_TRANSPORT,str="Broker transport failure"}')
+
+    def poll(self, timeout=None):
+        if self.reason:
+            gcn_notices._sign_in_errors.append(self.reason)
+
+
+def test_sign_in_failure_is_reported_at_once_with_the_reason(monkeypatch):
+    consumer = RefusedConsumer('{"error":"invalid_client","error_description":"invalid_client_secret"}')
+    monkeypatch.setattr(gcn_notices, "_consumer", lambda: consumer)
+    error = notices.get_gcn_notices(["igwn.gwalert"])["error"]
+    assert error.startswith("GCN sign-in failed:") and "invalid_client_secret" in error
+    assert "GCN_CLIENT_SECRET" in error and "rate limit" in error
+    assert consumer.attempts == 1 and consumer.closed and gcn_notices._shared is None
+
+
+def test_unreachable_broker_gives_up_after_the_connect_timeout(monkeypatch):
+    consumer = RefusedConsumer(None)
+    monkeypatch.setattr(gcn_notices, "_consumer", lambda: consumer)
+    monkeypatch.setattr(gcn_notices, "CONNECT_TIMEOUT", 0.0)
+    assert "transport" in notices.list_gcn_notice_topics()["error"]
+    assert consumer.closed
